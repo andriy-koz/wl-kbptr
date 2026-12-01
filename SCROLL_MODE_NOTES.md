@@ -305,3 +305,27 @@ the overlay can never become undismissable regardless of mode state.
   `mode_interfaces[-1]` OOB read (§4). Adding fields there is now safe, but the
   episode is worth remembering.
 - Local-only changes; not committed/pushed upstream.
+
+## 6. Hyprland submap input (keeps browser popups open)
+
+With `hypr_submap=<name>` in `[general]`, the overlay is created with
+`KEYBOARD_INTERACTIVITY_NONE` and never takes keyboard focus: an exclusive grab
+made Chromium see a blur and close its menus/dropdowns/extension popups.
+Instead wl-kbptr connects to Hyprland's `.socket2.sock`, switches to the named
+submap via `.socket.sock` (`dispatch hl.dsp.submap("<name>")`), and reads
+`custom>>wl-kbptr:<keysym name>` events that the submap's binds emit
+(`~/.config/hypr/bindings.lua`). The submap is reset as soon as the event loop
+ends (before the click). Escape in the submap also resets it from Hyprland's
+side, so a crashed wl-kbptr can't leave the keyboard captured.
+
+- Fallbacks: no Hyprland socket, or the submap isn't defined (Hyprland replies
+  "submap doesn't exist") -> the old exclusive keyboard grab.
+- With no grab, `overlay_set_grab()` / the grab toggle in `scroll_pointer()`
+  are no-ops; the empty input region is honoured so pointer events pass through.
+- Testing: `wtype` can't drive submap binds (Hyprland resolves its virtual
+  keycodes against the real keymap; `wtype -k j` arrives as keycode 9 =
+  Escape). Simulate keys with
+  `hyprctl dispatch 'hl.dsp.event("wl-kbptr:j")'` instead.
+- meson/ninja are not installed system-wide; build with
+  `uvx --from meson --with ninja meson compile -C build-uv`.
+  `build/wl-kbptr` is the previous (grab-only) binary.

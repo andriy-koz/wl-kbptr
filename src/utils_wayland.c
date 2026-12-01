@@ -102,7 +102,7 @@ static void _apply_transform(
  * comment in `scroll_pointer()`.
  */
 static void overlay_set_grab(struct state *state, bool grab) {
-    if (state->wl_layer_surface == NULL) {
+    if (state->wl_layer_surface == NULL || !state->keyboard_grab) {
         return;
     }
 
@@ -275,7 +275,8 @@ void scroll_pointer(
     // applies the release, the motion, the axis and the re-grab in sequence;
     // one roundtrip at the end is enough, which keeps the ungrabbed window as
     // short as possible.
-    const bool grabbed = state->wl_layer_surface != NULL;
+    const bool grabbed =
+        state->wl_layer_surface != NULL && state->keyboard_grab;
     if (grabbed) {
         zwlr_layer_surface_v1_set_keyboard_interactivity(
             state->wl_layer_surface,

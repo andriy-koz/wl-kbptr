@@ -76,6 +76,8 @@ static void install_signal_handlers(void) {
  * pipe alongside the display fd -- see `handle_interrupt()` for why waiting
  * inside libwayland's own poll is not good enough.
  */
+static void handle_hypr_key(void *data, const char *name);
+
 static void run_event_loop(struct state *state) {
     struct wl_display *display = state->wl_display;
 
@@ -91,13 +93,14 @@ static void run_event_loop(struct state *state) {
             return;
         }
 
+        // A negative fd is ignored by poll(), so unused slots are harmless.
         struct pollfd fds[] = {
             {.fd = wl_display_get_fd(display), .events = POLLIN},
             {.fd = signal_pipe[0],             .events = POLLIN},
+            {.fd = state->hypr_events.fd,      .events = POLLIN},
         };
-        const int num_fds = signal_pipe[0] == -1 ? 1 : 2;
 
-        if (poll(fds, num_fds, -1) == -1) {
+        if (poll(fds, 3, -1) == -1) {
             wl_display_cancel_read(display);
             if (errno == EINTR) {
                 continue;
@@ -105,9 +108,22 @@ static void run_event_loop(struct state *state) {
             return;
         }
 
-        if (num_fds > 1 && fds[1].revents != 0) {
+        if (fds[1].revents != 0) {
             wl_display_cancel_read(display);
             return;
+        }
+
+        if (fds[2].revents != 0) {
+            // Handled outside the prepared read: key handling sends requests
+            // and may roundtrip (scroll), which must not happen mid-read.
+            wl_display_cancel_read(display);
+            if (!hypr_events_read(
+                    &state->hypr_events, handle_hypr_key, state
+                )) {
+                LOG_ERR("Lost the Hyprland event socket.");
+                return;
+            }
+            continue;
         }
 
         if (!(fds[0].revents & POLLIN)) {
@@ -442,6 +458,27 @@ static void handle_keyboard_keymap(
     seat->xkb_state = xkb_state_new(seat->xkb_keymap);
 }
 
+static void
+handle_key_press(struct state *state, xkb_keysym_t key_sym, char *text) {
+    if (!state->running) {
+        return;
+    }
+
+    // Escape always quits, even before a mode has been entered. Without this
+    // a failure to enter a mode would leave the overlay undismissable.
+    if (key_sym == XKB_KEY_Escape) {
+        state->running = false;
+        return;
+    }
+
+    bool redraw = mode_handle_key(state, key_sym, text);
+    if (has_last_mode_returned(state)) {
+        state->running = false;
+    } else if (redraw) {
+        request_frame(state);
+    }
+}
+
 static void handle_keyboard_key(
     void *data, struct wl_keyboard *keyboard, uint32_t serial, uint32_t time,
     uint32_t key, uint32_t key_state
@@ -454,21 +491,27 @@ static void handle_keyboard_key(
     xkb_keysym_to_utf8(key_sym, text, sizeof(text));
 
     if (key_state == WL_KEYBOARD_KEY_STATE_PRESSED) {
-        // Escape always quits, even before a mode has been entered. The
-        // overlay holds an exclusive keyboard grab, so without this a failure
-        // to enter a mode would leave it undismissable.
-        if (key_sym == XKB_KEY_Escape) {
-            seat->state->running = false;
-            return;
-        }
-
-        bool redraw = mode_handle_key(seat->state, key_sym, text);
-        if (has_last_mode_returned(seat->state)) {
-            seat->state->running = false;
-        } else if (redraw) {
-            request_frame(seat->state);
-        }
+        handle_key_press(seat->state, key_sym, text);
     }
+}
+
+// A key arriving from the Hyprland submap, named by its keysym (e.g. `j`,
+// `ntilde`, `Return`). Hyprland already resolved it through the user's layout,
+// so it matches the home row loaded from the same keymap.
+static void handle_hypr_key(void *data, const char *name) {
+    struct state *state   = data;
+    xkb_keysym_t  key_sym = xkb_keysym_from_name(name, XKB_KEYSYM_NO_FLAGS);
+    if (key_sym == XKB_KEY_NoSymbol) {
+        key_sym = xkb_keysym_from_name(name, XKB_KEYSYM_CASE_INSENSITIVE);
+    }
+    if (key_sym == XKB_KEY_NoSymbol) {
+        LOG_WARN("Unknown key '%s' from Hyprland.", name);
+        return;
+    }
+
+    char text[64];
+    xkb_keysym_to_utf8(key_sym, text, sizeof(text));
+    handle_key_press(state, key_sym, text);
 }
 
 static void handle_keyboard_modifiers(
@@ -1019,7 +1062,9 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    state.only_print = only_print;
+    state.only_print      = only_print;
+    state.keyboard_grab   = true;
+    state.hypr_events.fd  = -1;
 
     // Replace any already-running instance so we never stack overlays.
     if (!only_print) {
@@ -1105,6 +1150,20 @@ int main(int argc, char **argv) {
         state.initial_area.y -= state.current_output->y;
     }
 
+    // Keys from a Hyprland submap instead of a keyboard grab, so the focused
+    // window keeps focus (and its popups stay open). Falls back to the grab
+    // if Hyprland is not reachable.
+    const char *hypr_submap = state.config.general.hypr_submap;
+    if (hypr_submap != NULL && hypr_submap[0] != '\0') {
+        if (hypr_events_connect(&state.hypr_events)) {
+            state.keyboard_grab = false;
+        } else {
+            LOG_WARN(
+                "Could not connect to Hyprland events; using a keyboard grab."
+            );
+        }
+    }
+
     surface_buffer_pool_init(&state.surface_buffer_pool);
 
     state.wl_surface = wl_compositor_create_surface(state.wl_compositor);
@@ -1125,7 +1184,10 @@ int main(int argc, char **argv) {
                                     ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM
     );
     zwlr_layer_surface_v1_set_keyboard_interactivity(
-        state.wl_layer_surface, true
+        state.wl_layer_surface,
+        state.keyboard_grab
+            ? ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE
+            : ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE
     );
 
     struct wp_fractional_scale_v1 *fractional_scale = NULL;
@@ -1147,7 +1209,32 @@ int main(int argc, char **argv) {
     wl_surface_set_input_region(state.wl_surface, wl_region);
 
     wl_surface_commit(state.wl_surface);
+
+    bool in_submap = false;
+    if (!state.keyboard_grab) {
+        in_submap = hypr_set_submap(hypr_submap);
+        if (!in_submap) {
+            // Without the submap no keys would ever reach us (e.g. it is not
+            // defined in the Hyprland config), so take the grab after all.
+            LOG_WARN("Falling back to a keyboard grab.");
+            hypr_events_close(&state.hypr_events);
+            state.keyboard_grab = true;
+            zwlr_layer_surface_v1_set_keyboard_interactivity(
+                state.wl_layer_surface,
+                ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE
+            );
+            wl_surface_commit(state.wl_surface);
+        }
+    }
+
     run_event_loop(&state);
+
+    // Give the keyboard back before clicking, so nothing typed afterwards is
+    // swallowed.
+    if (in_submap) {
+        hypr_set_submap("reset");
+    }
+    hypr_events_close(&state.hypr_events);
 
     wp_viewport_destroy(state.wp_viewport);
 

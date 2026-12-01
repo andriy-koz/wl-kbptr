@@ -11,6 +11,7 @@ struct general_config {
     char  **home_row_keys;
     char   *modes;
     uint8_t cancellation_status_code;
+    char   *hypr_submap;
 };
 
 struct relative_font_size {

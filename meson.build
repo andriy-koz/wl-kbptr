@@ -55,6 +55,7 @@ sources = [
   'src/mode_split.c',
   'src/mode_click.c',
   'src/mode_scroll.c',
+  'src/hypr_input.c',
   'src/utils.c',
   'src/utils_cairo.c',
   'src/utils_wayland.c',

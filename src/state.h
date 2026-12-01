@@ -4,6 +4,7 @@
 #define __STATE_H_INCLUDED__
 
 #include "config.h"
+#include "hypr_input.h"
 #include "fractional-scale-v1-client-protocol.h"
 #include "label.h"
 #include "screencopy.h"
@@ -169,6 +170,11 @@ struct state {
     enum click                     click;
     bool                           only_print;
     struct drag_state              drag;
+    // False when keys come from a Hyprland submap (`general.hypr_submap`):
+    // the overlay then never takes keyboard focus, so popups in the window
+    // underneath stay open.
+    bool                           keyboard_grab;
+    struct hypr_events             hypr_events;
 };
 
 #endif

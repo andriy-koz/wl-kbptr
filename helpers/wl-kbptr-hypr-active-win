@@ -2,8 +2,23 @@
 # SPDX-License-Identifier: GPL-3.0-only
 
 # Like wl-kbptr-sway-active-win but for Hyprland. Restricts wl-kbptr to the
-# currently focused window's geometry so modes (e.g. scroll) act on it.
+# currently focused window so modes (e.g. scroll) act on it.
+#
+# If the mouse cursor is inside the focused window, the area is narrowed to the
+# single pixel under the cursor. Scroll mode acts on the centre of its area, so
+# it then scrolls whatever pane/component the cursor is over (e.g. the one just
+# clicked with `bisect,click`) instead of the window's centre. Otherwise it
+# falls back to the whole window.
 
-rect=$(hyprctl activewindow -j | jq -r '"\(.size[0])x\(.size[1])+\(.at[0])+\(.at[1])"')
+win=$(hyprctl activewindow -j)
+cur=$(hyprctl cursorpos -j)
 
-wl-kbptr --restrict "$rect" $@
+rect=$(jq -nr --argjson w "$win" --argjson c "$cur" '
+  ($w.at[0]) as $x | ($w.at[1]) as $y | ($w.size[0]) as $ww | ($w.size[1]) as $wh
+  | ($c.x | floor) as $cx | ($c.y | floor) as $cy
+  | if $cx >= $x and $cx < $x + $ww and $cy >= $y and $cy < $y + $wh
+    then "1x1+\($cx)+\($cy)"
+    else "\($ww)x\($wh)+\($x)+\($y)"
+    end')
+
+exec wl-kbptr --restrict "$rect" "$@"

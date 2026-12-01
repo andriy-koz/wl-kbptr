@@ -3,6 +3,9 @@
 
 [general]
 modes=bisect,click
+# Read keys from the Hyprland submap of this name (see ~/.config/hypr/bindings.lua)
+# instead of grabbing the keyboard, so browser popups stay open. Empty = grab.
+hypr_submap=wl-kbptr
 
 [mode_scroll]
 step=1
